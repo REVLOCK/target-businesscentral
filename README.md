@@ -7,7 +7,7 @@ A [Singer](https://www.singer.io/) / [hotglue](https://hotglue.xyz) target that 
 1. Install
 
     ```bash
-    pip install git+https://github.com/hotgluexyz/target-businesscentral.git
+    pip install git+https://github.com/REVLOCK/target-businesscentral.git
     ```
 
 2. Create the config file

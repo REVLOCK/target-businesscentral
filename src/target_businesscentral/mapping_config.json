@@ -2,7 +2,7 @@
   "field_mappings": {
     "posting_date": {
       "source": "column",
-      "column": "Posting Date",
+      "column": "Transaction Date",
       "required": true
     },
     "document_date": {
@@ -12,7 +12,7 @@
     },
     "ext_document_no": {
       "source": "column",
-      "column": "Posting ID",
+      "column": "Journal Entry Id",
       "required": true,
       "normalize": "token",
       "max_length": 35,
@@ -20,19 +20,19 @@
     },
     "account_no": {
       "source": "column",
-      "column": "G/L Account Number",
+      "column": "Account Number",
       "required": true,
       "normalize": "account"
     },
     "bal_account_no": {
       "source": "column",
-      "column": "G/L Account Number",
+      "column": "Account Number",
       "required": true,
       "normalize": "account"
     },
     "description": {
       "source": "column",
-      "column": "Type",
+      "column": "Posting Type",
       "required": true,
       "value_map": {
         "DEBIT": "Debit",
@@ -42,14 +42,14 @@
     "amount": {
       "source": "signed_amount",
       "column": "Amount",
-      "sign_column": "Type",
+      "sign_column": "Posting Type",
       "negate_when": "DEBIT",
       "round": 6,
       "required": true
     },
     "currency_code": {
       "source": "column",
-      "column": "Currency Code",
+      "column": "Currency",
       "required": true
     },
     "dim_country": {
