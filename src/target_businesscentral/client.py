@@ -26,6 +26,7 @@ import singer
 
 from .const import (
     AUTH_URL_TEMPLATE,
+    BATCH_PREFER_HEADER,
     BATCH_SIZE,
     BATCH_SUCCESS_STATUSES,
     BC_BATCH_ITEM_URL_TEMPLATE,
@@ -45,6 +46,8 @@ from .exceptions import (
 )
 
 logger = singer.get_logger()
+
+NOT_PROCESSED_ERROR = "Not processed: Business Central stopped the batch before this line."
 
 
 class BusinessCentralClient:
@@ -217,6 +220,7 @@ class BusinessCentralClient:
                 response = self._session.post(
                     self._batch_url,
                     json=body,
+                    headers={"Prefer": BATCH_PREFER_HEADER},
                     timeout=self._timeout,
                 )
             except requests.exceptions.Timeout as exc:
@@ -295,11 +299,14 @@ class BusinessCentralClient:
         """
         Parse the $batch response and separate successes from failures.
 
-        A 200 envelope with a missing, empty, or length-mismatched ``responses``
-        array is a hard failure — never treat it as "0 posted successfully".
+        A 200 envelope with a missing or empty ``responses`` array, or more
+        responses than requests, is a hard failure — never treat it as
+        "0 posted successfully". When BC returns fewer responses than requests
+        (it stopped after a failure), the returned items are parsed and every
+        request without a response is reported as ``not_processed``.
         """
         responses = response_body.get("responses") if isinstance(response_body, dict) else None
-        if not isinstance(responses, list) or len(responses) != len(payloads):
+        if not isinstance(responses, list) or not responses or len(responses) > len(payloads):
             actual = len(responses) if isinstance(responses, list) else 0
             raise EntryPostError(
                 "Batch HTTP 200 but 'responses' is missing or does not match "
@@ -355,6 +362,19 @@ class BusinessCentralClient:
                     "id": item_id,
                     "status": status,
                     "error": error_msg,
+                })
+
+        missing_ids = [item_id for item_id in payload_by_id if item_id not in seen_ids]
+        if missing_ids:
+            logger.warning(
+                "Batch response had %d of %d results; %d lines not processed.",
+                len(responses), len(payloads), len(missing_ids),
+            )
+            for item_id in missing_ids:
+                failed.append({
+                    **_payload_identity(payload_by_id[item_id], item_id),
+                    "status": "not_processed",
+                    "error": NOT_PROCESSED_ERROR,
                 })
 
         return succeeded, failed

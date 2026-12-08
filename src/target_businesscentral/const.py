@@ -29,6 +29,9 @@ BC_BATCH_ITEM_URL_TEMPLATE = "companies({company_id})/bc_gj_lines"
 
 BATCH_SIZE = 100  # max records per $batch call
 
+# Without this, BC stops at the first failed request and omits the rest
+BATCH_PREFER_HEADER = "odata.continue-on-error"
+
 DEFAULT_TIMEOUT_SECONDS = 30
 MAX_RETRIES = 4
 RETRY_BACKOFF_BASE = 2  # seconds, doubles each attempt

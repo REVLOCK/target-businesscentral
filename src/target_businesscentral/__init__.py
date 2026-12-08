@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from collections import Counter
 from typing import Any, Dict, List, Sequence
 
 import pandas as pd
@@ -194,12 +195,15 @@ def upload(config: Dict, bc_client) -> None:
         all_succeeded, total,
     )
     if all_failed:
-        failed_journals = [
+        failed_by_journal = Counter(
             item.get("ext_document_no") or item.get("id") for item in all_failed
-        ]
+        )
+        summary = ", ".join(
+            f"{doc} ({count})" for doc, count in failed_by_journal.items()
+        )
         message = (
             "%d lines FAILED across all batches. Failed journals: %s"
-            % (len(all_failed), failed_journals)
+            % (len(all_failed), summary)
         )
         logger.error(message)
         raise EntryPostError(message)
