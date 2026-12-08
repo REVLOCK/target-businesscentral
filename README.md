@@ -36,10 +36,11 @@ A [Singer](https://www.singer.io/) / [hotglue](https://hotglue.xyz) target that 
 1. Reads `{input_path}/JournalEntries.csv`.
 2. Loads field mappings from bundled `mapping_config.json` (or `mapping_config_path` if set).
 3. Transforms each CSV row into a `bc_gj_lines` payload.
-4. Groups lines by Posting ID (`ext_document_no`) so one journal stays in a single HTTP call, unless it has more than 100 lines.
-5. POSTs chunks of up to 100 lines to the Business Central `$batch` API.
+4. Groups lines by journal (`Journal Entry Id`) so one journal stays in a single HTTP call, unless it has more than 100 lines.
+5. Numbers each line so its `ext_document_no` is unique: the journal's first 32 characters plus a 3-digit line counter (`001`-`999`), 35 characters at most.
+6. POSTs chunks of up to 100 lines to the Business Central `$batch` API.
 
-Rows that share the same Posting ID share the same `ext_document_no` in Business Central and form one logical journal entry.
+Rows that share the same `Journal Entry Id` form one logical journal entry. Business Central has a unique index on External Document No., so each line gets its own number, for example `CB A/R GBP 202610 2026-12-08T08:001`, `...:002`. All lines of a journal share the same 32-character prefix.
 
 ## Requirements
 
@@ -79,13 +80,12 @@ Required columns are derived from mappings with `"required": true`. With the bun
 
 | Column | Required | Notes |
 | --- | --- | --- |
-| `Posting Date` | yes | Sent as `posting_date` |
-| `Transaction Date` | yes | Sent as `document_date` |
-| `Posting ID` | yes | Grouping key; truncated to 35 characters with a warning |
-| `G/L Account Number` | yes | Used for both `account_no` and `bal_account_no` |
-| `Type` | yes | `Debit` or `Credit` (case-insensitive) |
-| `Amount` | yes | Magnitude; sign comes from `Type` |
-| `Currency Code` | yes | Sent as `currency_code` |
+| `Transaction Date` | yes | Sent as both `posting_date` and `document_date` |
+| `Journal Entry Id` | yes | Grouping key; truncated to 32 characters with a warning, then a 3-digit line counter is appended |
+| `Account Number` | yes | Used for both `account_no` and `bal_account_no` |
+| `Posting Type` | yes | `Debit` or `Credit` (case-insensitive) |
+| `Amount` | yes | Magnitude; sign comes from `Posting Type` |
+| `Currency` | yes | Sent as `currency_code` |
 | `Customer Location` | no | Country dimension; missing or blank becomes `""` |
 
 Missing required columns or an empty required cell fail the run (`TransformError`). The file is read as strings so account numbers stay `"400100"` rather than `"400100.0"`.
@@ -98,14 +98,14 @@ Mapping **data** lives in `src/target_businesscentral/mapping_config.json`. Mapp
 
 | BC field | Source | CSV column / rule |
 | --- | --- | --- |
-| `posting_date` | column | `Posting Date` |
+| `posting_date` | column | `Transaction Date` |
 | `document_date` | column | `Transaction Date` |
-| `ext_document_no` | column | `Posting ID`; strip trailing `.0`; max 35 chars (warn on truncate) |
-| `account_no` | column | `G/L Account Number`; strip trailing `.0` |
-| `bal_account_no` | column | same `G/L Account Number` |
-| `description` | column | `Type` mapped to `"Debit"` or `"Credit"` |
+| `ext_document_no` | column | `Journal Entry Id`; strip trailing `.0`; max 32 chars (warn on truncate); `number_journal_lines()` then appends a 3-digit line counter |
+| `account_no` | column | `Account Number`; strip trailing `.0` |
+| `bal_account_no` | column | same `Account Number` |
+| `description` | column | `Posting Type` mapped to `"Debit"` or `"Credit"` |
 | `amount` | signed_amount | `Amount`; Credit positive, Debit negative; uses `abs` then sign; rounded to 6 decimals |
-| `currency_code` | column | `Currency Code` |
+| `currency_code` | column | `Currency` |
 | `dim_country` | column | `Customer Location`, or `""` |
 | `dim_project` | static | always `""` |
 
@@ -200,8 +200,9 @@ flowchart TD
   json[mapping_config.json] --> transform
   csv[JournalEntries.csv] --> load[load_csv]
   load --> transform[transform_to_bc_lines]
-  transform --> chunk[chunk by ext_document_no]
-  chunk --> batch[post_batch up to 100]
+  transform --> chunk[chunk by journal]
+  chunk --> number[number_journal_lines]
+  number --> batch[post_batch up to 100]
   auth --> batch
   batch --> bc[BC bc_gj_lines]
 ```
@@ -210,9 +211,10 @@ flowchart TD
 2. `get_client()` authenticates immediately.
 3. `upload()` loads mapping, then `load_csv()`.
 4. `transform_to_bc_lines()` applies handlers from `mapping_config.json`.
-5. `chunk_journal_lines()` packs by `ext_document_no` without splitting a Posting ID, max 100 lines per chunk. A single journal larger than 100 lines is split across consecutive batches (with a warning); its leftover lines can share the next batch with later journals.
-6. Each chunk is `post_batch()`. Remaining chunks still run after an HTTP failure; any failures then raise `EntryPostError`.
-7. The HTTP session is closed in `finally`.
+5. `chunk_journal_lines()` packs by journal without splitting it, max 100 lines per chunk. A single journal larger than 100 lines is split across consecutive batches (with a warning); its leftover lines can share the next batch with later journals.
+6. `number_journal_lines()` appends a 3-digit counter per 32-character base, in posting order, so every `ext_document_no` is unique. More than 999 lines for one base raises `TransformError`. Numbering is deterministic, so rerunning the same file produces the same keys and Business Central rejects them as duplicates.
+7. Each chunk is `post_batch()`. Remaining chunks still run after an HTTP failure; any failures then raise `EntryPostError`, listing failed lines per journal.
+8. The HTTP session is closed in `finally`.
 
 ### Modules
 

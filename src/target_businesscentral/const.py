@@ -46,6 +46,10 @@ INPUT_FILENAME = "JournalEntries.csv"
 BC_POSTING_DATE = "posting_date"
 BC_DOCUMENT_DATE = "document_date"
 BC_EXT_DOCUMENT_NO = "ext_document_no"
+# BC has a unique index on External Document No., so each line gets
+# journal base + line counter, at most 35 characters in total
+EXT_DOCUMENT_NO_BASE_LENGTH = 32
+EXT_DOCUMENT_NO_COUNTER_DIGITS = 3
 BC_ACCOUNT_NO = "account_no"
 BC_BAL_ACCOUNT_NO = "bal_account_no"
 BC_DESCRIPTION = "description"

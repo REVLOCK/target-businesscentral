@@ -15,7 +15,7 @@
       "column": "Journal Entry Id",
       "required": true,
       "normalize": "token",
-      "max_length": 35,
+      "max_length": 32,
       "warn_on_truncate": true
     },
     "account_no": {

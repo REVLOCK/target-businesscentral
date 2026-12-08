@@ -9,9 +9,11 @@ Two-step flow:
   1. Authenticate → Microsoft OAuth2 client_credentials → Bearer token
   2. POST journal lines in chunks of up to 100 → $batch → bc_gj_lines
 
-Rows sharing the same Posting ID share the same ext_document_no in BC,
-grouping them as one logical journal entry. A Posting ID is only split
-across $batch calls when it has more lines than BATCH_SIZE.
+Rows sharing the same Posting ID form one logical journal entry and are
+batched together; a Posting ID is only split across $batch calls when it has
+more lines than BATCH_SIZE. Each line's ext_document_no is the journal's
+32-character base plus a 3-digit line counter, because BC requires External
+Document No. to be unique per line.
 
 Execution flow
 --------------
@@ -20,8 +22,9 @@ Execution flow
 3. load_csv()                        → validate columns from mapping
 4. transform_to_bc_lines()           → list of bc_gj_lines payloads
 5. chunk_journal_lines()             → groups that fit in BATCH_SIZE
-6. For each chunk: bc_client.post_batch()
-7. Log summary: N succeeded, M failed
+6. number_journal_lines()            → unique ext_document_no per line
+7. For each chunk: bc_client.post_batch()
+8. Log summary: N succeeded, M failed
 """
 
 from __future__ import annotations
@@ -40,6 +43,8 @@ from .const import (
     BATCH_SIZE,
     BC_EXT_DOCUMENT_NO,
     DEFAULT_TIMEOUT_SECONDS,
+    EXT_DOCUMENT_NO_BASE_LENGTH,
+    EXT_DOCUMENT_NO_COUNTER_DIGITS,
     INPUT_FILENAME,
     REQUIRED_CONFIG_KEYS,
 )
@@ -139,6 +144,32 @@ def chunk_journal_lines(
     return chunks
 
 
+def number_journal_lines(chunks: List[List[Dict[str, Any]]]) -> None:
+    """
+    Give every line a unique ext_document_no: journal base + line counter.
+
+    The base is the first EXT_DOCUMENT_NO_BASE_LENGTH characters of the
+    journal key, and lines are counted per base in posting order
+    (``JE-1001``, ``JE-1002``, ...). Counting per base rather than per full
+    key keeps keys unique when two journal IDs differ only past the base.
+    Lines are updated in place; raises TransformError when a base has more
+    lines than the counter can hold.
+    """
+    counters: Dict[str, int] = {}
+    max_count = 10 ** EXT_DOCUMENT_NO_COUNTER_DIGITS - 1
+    for chunk in chunks:
+        for line in chunk:
+            base = (line.get(BC_EXT_DOCUMENT_NO) or "")[:EXT_DOCUMENT_NO_BASE_LENGTH]
+            counters[base] = counters.get(base, 0) + 1
+            if counters[base] > max_count:
+                raise TransformError(
+                    f"Journal '{base}' has more than {max_count} lines."
+                )
+            line[BC_EXT_DOCUMENT_NO] = (
+                f"{base}{counters[base]:0{EXT_DOCUMENT_NO_COUNTER_DIGITS}d}"
+            )
+
+
 # ── Orchestration ───────────────────────────────────────────────────────────────
 
 def upload(config: Dict, bc_client) -> None:
@@ -148,7 +179,8 @@ def upload(config: Dict, bc_client) -> None:
     2. Load + validate CSV
     3. Transform rows → bc_gj_lines payloads
     4. Pack into $batch chunks, splitting only Posting IDs over BATCH_SIZE
-    5. Log per-batch and overall summary
+    5. Number lines so each ext_document_no is unique
+    6. Log per-batch and overall summary
     """
     field_maps = load_field_maps(config)
     required_columns = required_csv_columns(field_maps)
@@ -159,6 +191,7 @@ def upload(config: Dict, bc_client) -> None:
     lines = transform_to_bc_lines(df, field_maps)
 
     chunks = chunk_journal_lines(lines)
+    number_journal_lines(chunks)
     total = len(lines)
     num_chunks = len(chunks)
 
@@ -195,9 +228,7 @@ def upload(config: Dict, bc_client) -> None:
         all_succeeded, total,
     )
     if all_failed:
-        failed_by_journal = Counter(
-            item.get("ext_document_no") or item.get("id") for item in all_failed
-        )
+        failed_by_journal = Counter(_journal_of(item) for item in all_failed)
         summary = ", ".join(
             f"{doc} ({count})" for doc, count in failed_by_journal.items()
         )
@@ -207,6 +238,13 @@ def upload(config: Dict, bc_client) -> None:
         )
         logger.error(message)
         raise EntryPostError(message)
+
+
+def _journal_of(item: Dict[str, Any]) -> str:
+    doc = item.get(BC_EXT_DOCUMENT_NO)
+    if not doc:
+        return item.get("id") or ""
+    return doc[:-EXT_DOCUMENT_NO_COUNTER_DIGITS]
 
 
 def _http_failures(chunk: List[Dict[str, Any]], error: str) -> List[Dict[str, Any]]:
