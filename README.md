@@ -36,7 +36,7 @@ A [Singer](https://www.singer.io/) / [hotglue](https://hotglue.xyz) target that 
 1. Reads `{input_path}/JournalEntries.csv`.
 2. Loads field mappings from bundled `mapping_config.json` (or `mapping_config_path` if set).
 3. Transforms each CSV row into a `bc_gj_lines` payload.
-4. Groups lines by Posting ID (`ext_document_no`) so one journal is never split across HTTP calls.
+4. Groups lines by Posting ID (`ext_document_no`) so one journal stays in a single HTTP call, unless it has more than 100 lines.
 5. POSTs chunks of up to 100 lines to the Business Central `$batch` API.
 
 Rows that share the same Posting ID share the same `ext_document_no` in Business Central and form one logical journal entry.
@@ -210,7 +210,7 @@ flowchart TD
 2. `get_client()` authenticates immediately.
 3. `upload()` loads mapping, then `load_csv()`.
 4. `transform_to_bc_lines()` applies handlers from `mapping_config.json`.
-5. `chunk_journal_lines()` packs by `ext_document_no` without splitting a Posting ID, max 100 lines per chunk. A single journal larger than 100 lines raises `TransformError`.
+5. `chunk_journal_lines()` packs by `ext_document_no` without splitting a Posting ID, max 100 lines per chunk. A single journal larger than 100 lines is split across consecutive batches (with a warning); its leftover lines can share the next batch with later journals.
 6. Each chunk is `post_batch()`. Remaining chunks still run after an HTTP failure; any failures then raise `EntryPostError`.
 7. The HTTP session is closed in `finally`.
 

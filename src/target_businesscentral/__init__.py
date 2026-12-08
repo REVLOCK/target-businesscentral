@@ -10,8 +10,8 @@ Two-step flow:
   2. POST journal lines in chunks of up to 100 → $batch → bc_gj_lines
 
 Rows sharing the same Posting ID share the same ext_document_no in BC,
-grouping them as one logical journal entry. A Posting ID is never split
-across $batch calls.
+grouping them as one logical journal entry. A Posting ID is only split
+across $batch calls when it has more lines than BATCH_SIZE.
 
 Execution flow
 --------------
@@ -27,6 +27,7 @@ Execution flow
 from __future__ import annotations
 
 import json
+import math
 import os
 from typing import Any, Dict, List, Sequence
 
@@ -94,10 +95,11 @@ def chunk_journal_lines(
     group_key: str = BC_EXT_DOCUMENT_NO,
 ) -> List[List[Dict[str, Any]]]:
     """
-    Pack journal lines into $batch chunks without splitting a Posting ID.
+    Pack journal lines into $batch chunks, keeping each Posting ID together.
 
-    Groups are packed in first-seen order. A single journal larger than
-    ``batch_size`` cannot be posted atomically and raises TransformError.
+    Groups are packed in first-seen order. A journal larger than
+    ``batch_size`` is split into full chunks of ``batch_size`` lines; its
+    remaining lines start the next chunk and can share it with later journals.
     """
     if not lines:
         return []
@@ -116,10 +118,17 @@ def chunk_journal_lines(
     for key in order:
         group = groups[key]
         if len(group) > batch_size:
-            raise TransformError(
-                f"Journal '{key}' has {len(group)} lines, exceeding batch "
-                f"size {batch_size}."
+            logger.warning(
+                "Journal '%s' has %d lines; splitting across %d batches.",
+                key, len(group), math.ceil(len(group) / batch_size),
             )
+            if current:
+                chunks.append(current)
+            full = len(group) - len(group) % batch_size
+            for start in range(0, full, batch_size):
+                chunks.append(group[start:start + batch_size])
+            current = group[full:]
+            continue
         if current and len(current) + len(group) > batch_size:
             chunks.append(current)
             current = []
@@ -137,7 +146,7 @@ def upload(config: Dict, bc_client) -> None:
     1. Load mapping config (bundled JSON or mapping_config_path)
     2. Load + validate CSV
     3. Transform rows → bc_gj_lines payloads
-    4. Pack into $batch chunks without splitting a Posting ID
+    4. Pack into $batch chunks, splitting only Posting IDs over BATCH_SIZE
     5. Log per-batch and overall summary
     """
     field_maps = load_field_maps(config)
