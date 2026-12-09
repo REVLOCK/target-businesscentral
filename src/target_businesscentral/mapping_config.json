@@ -32,12 +32,11 @@
     },
     "description": {
       "source": "column",
-      "column": "Posting Type",
+      "column": "Journal Entry Id",
       "required": true,
-      "value_map": {
-        "DEBIT": "Debit",
-        "CREDIT": "Credit"
-      }
+      "normalize": "token",
+      "max_length": 100,
+      "warn_on_truncate": true
     },
     "amount": {
       "source": "signed_amount",

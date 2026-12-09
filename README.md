@@ -103,7 +103,7 @@ Mapping **data** lives in `src/target_businesscentral/mapping_config.json`. Mapp
 | `ext_document_no` | column | `Journal Entry Id`; strip trailing `.0`; max 32 chars (warn on truncate); `number_journal_lines()` then appends a 3-digit line counter |
 | `account_no` | column | `Account Number`; strip trailing `.0` |
 | `bal_account_no` | column | same `Account Number` |
-| `description` | column | `Posting Type` mapped to `"Debit"` or `"Credit"` |
+| `description` | column | `Journal Entry Id`, full and untruncated; strip trailing `.0`; max 100 chars (warn on truncate) |
 | `amount` | signed_amount | `Amount`; Credit positive, Debit negative; uses `abs` then sign; rounded to 6 decimals |
 | `currency_code` | column | `Currency` |
 | `dim_country` | column | `Customer Location`, or `""` |
@@ -163,7 +163,7 @@ Body (up to 100 items):
         "ext_document_no": "...",
         "account_no": "...",
         "bal_account_no": "...",
-        "description": "Credit",
+        "description": "CB A/R GBP 202610 2026-12-08T08:35:10.280Z 1",
         "amount": 10.5,
         "currency_code": "USD",
         "dim_country": "",
