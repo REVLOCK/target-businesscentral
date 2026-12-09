@@ -50,10 +50,11 @@ FALLBACK_INPUT_FILENAMES = ("JournalEntries.csv", "JournalEntries-default.csv")
 BC_POSTING_DATE = "posting_date"
 BC_DOCUMENT_DATE = "document_date"
 BC_EXT_DOCUMENT_NO = "ext_document_no"
-# BC has a unique index on External Document No., so each line gets
-# journal base + line counter, at most 35 characters in total
-EXT_DOCUMENT_NO_BASE_LENGTH = 32
-EXT_DOCUMENT_NO_COUNTER_DIGITS = 3
+# BC has a unique index on External Document No. (max 35 characters), so each
+# line gets <description>_<counter>_<run epoch>: 20 + "_999_" + 10 digits = 35
+EXT_DOCUMENT_NO_BASE_LENGTH = 20
+EXT_DOCUMENT_NO_MAX_COUNT = 999
+EXT_DOCUMENT_NO_SEPARATOR = "_"
 BC_ACCOUNT_NO = "account_no"
 BC_BAL_ACCOUNT_NO = "bal_account_no"
 BC_DESCRIPTION = "description"

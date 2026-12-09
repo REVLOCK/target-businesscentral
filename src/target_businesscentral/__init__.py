@@ -10,11 +10,10 @@ Two-step flow:
   1. Authenticate → Microsoft OAuth2 client_credentials → Bearer token
   2. POST journal lines in chunks of up to 100 → $batch → bc_gj_lines
 
-Rows sharing the same Posting ID form one logical journal entry and are
-batched together; a Posting ID is only split across $batch calls when it has
-more lines than BATCH_SIZE. Each line's ext_document_no is the journal's
-32-character base plus a 3-digit line counter, because BC requires External
-Document No. to be unique per line.
+Rows sharing the same Description are batched together; a Description is
+only split across $batch calls when it has more lines than BATCH_SIZE. Each
+line's ext_document_no is <Description>_<n>_<run epoch>, because BC requires
+External Document No. to be unique per line.
 
 Execution flow
 --------------
@@ -36,6 +35,7 @@ import glob
 import json
 import math
 import os
+import time
 from collections import Counter
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
@@ -49,7 +49,8 @@ from .const import (
     DEFAULT_ENTITY_ID,
     DEFAULT_TIMEOUT_SECONDS,
     EXT_DOCUMENT_NO_BASE_LENGTH,
-    EXT_DOCUMENT_NO_COUNTER_DIGITS,
+    EXT_DOCUMENT_NO_MAX_COUNT,
+    EXT_DOCUMENT_NO_SEPARATOR,
     FALLBACK_INPUT_FILENAMES,
     INPUT_FILE_PREFIX,
     REQUIRED_CONFIG_KEYS,
@@ -134,9 +135,10 @@ def load_csv(
 
     unique_groups = df[grouping_col].nunique() if grouping_col in df.columns else 0
     logger.info(
-        "Loaded %d rows, %d unique Posting Ids from %s.",
+        "Loaded %d rows, %d unique '%s' values from %s.",
         len(df),
         unique_groups,
+        grouping_col,
         os.path.basename(filepath),
     )
     return df
@@ -148,7 +150,7 @@ def chunk_journal_lines(
     group_key: str = BC_EXT_DOCUMENT_NO,
 ) -> List[List[Dict[str, Any]]]:
     """
-    Pack journal lines into $batch chunks, keeping each Posting ID together.
+    Pack journal lines into $batch chunks, keeping each group key together.
 
     Groups are packed in first-seen order. A journal larger than
     ``batch_size`` is split into full chunks of ``batch_size`` lines; its
@@ -191,30 +193,28 @@ def chunk_journal_lines(
     return chunks
 
 
-def number_journal_lines(chunks: List[List[Dict[str, Any]]]) -> None:
+def number_journal_lines(chunks: List[List[Dict[str, Any]]], run_epoch: int) -> None:
     """
-    Give every line a unique ext_document_no: journal base + line counter.
+    Give every line a unique ext_document_no: ``<base>_<n>_<run_epoch>``.
 
     The base is the first EXT_DOCUMENT_NO_BASE_LENGTH characters of the
-    journal key, and lines are counted per base in posting order
-    (``JE-1001``, ``JE-1002``, ...). Counting per base rather than per full
-    key keeps keys unique when two journal IDs differ only past the base.
-    Lines are updated in place; raises TransformError when a base has more
-    lines than the counter can hold.
+    Description, and lines are counted per base in posting order starting at 1
+    (``202511 A/R_1_<epoch>``, ``202511 A/R_2_<epoch>``, ...). Lines are
+    updated in place; raises TransformError when a base has more than
+    EXT_DOCUMENT_NO_MAX_COUNT lines.
     """
+    sep = EXT_DOCUMENT_NO_SEPARATOR
     counters: Dict[str, int] = {}
-    max_count = 10 ** EXT_DOCUMENT_NO_COUNTER_DIGITS - 1
     for chunk in chunks:
         for line in chunk:
             base = (line.get(BC_EXT_DOCUMENT_NO) or "")[:EXT_DOCUMENT_NO_BASE_LENGTH]
             counters[base] = counters.get(base, 0) + 1
-            if counters[base] > max_count:
+            if counters[base] > EXT_DOCUMENT_NO_MAX_COUNT:
                 raise TransformError(
-                    f"Journal '{base}' has more than {max_count} lines."
+                    f"Description '{base}' has more than "
+                    f"{EXT_DOCUMENT_NO_MAX_COUNT} lines."
                 )
-            line[BC_EXT_DOCUMENT_NO] = (
-                f"{base}{counters[base]:0{EXT_DOCUMENT_NO_COUNTER_DIGITS}d}"
-            )
+            line[BC_EXT_DOCUMENT_NO] = f"{base}{sep}{counters[base]}{sep}{run_epoch}"
 
 
 # ── Orchestration ───────────────────────────────────────────────────────────────
@@ -225,8 +225,8 @@ def upload(config: Dict, bc_client) -> None:
     1. Load mapping config (bundled JSON or mapping_config_path)
     2. Discover input files (entity files or fallback)
     3. Load + validate + transform every file before posting anything
-    4. Pack all lines into $batch chunks, splitting only Posting IDs over BATCH_SIZE
-    5. Number lines so each ext_document_no is unique across all files
+    4. Pack all lines into $batch chunks, splitting only Descriptions over BATCH_SIZE
+    5. Number lines so each ext_document_no is unique: <Description>_<n>_<run epoch>
     6. Log per-batch and overall summary
     """
     field_maps = load_field_maps(config)
@@ -242,7 +242,9 @@ def upload(config: Dict, bc_client) -> None:
         lines.extend(transform_to_bc_lines(df, field_maps))
 
     chunks = chunk_journal_lines(lines)
-    number_journal_lines(chunks)
+    run_epoch = int(time.time())
+    logger.info("ext_document_no run timestamp: %d", run_epoch)
+    number_journal_lines(chunks, run_epoch)
     total = len(lines)
     num_chunks = len(chunks)
 
@@ -295,7 +297,7 @@ def _journal_of(item: Dict[str, Any]) -> str:
     doc = item.get(BC_EXT_DOCUMENT_NO)
     if not doc:
         return item.get("id") or ""
-    return doc[:-EXT_DOCUMENT_NO_COUNTER_DIGITS]
+    return doc.rsplit(EXT_DOCUMENT_NO_SEPARATOR, 2)[0]
 
 
 def _http_failures(chunk: List[Dict[str, Any]], error: str) -> List[Dict[str, Any]]:

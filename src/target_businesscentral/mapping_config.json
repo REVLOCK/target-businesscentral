@@ -12,10 +12,10 @@
     },
     "ext_document_no": {
       "source": "column",
-      "column": "Journal Entry Id",
+      "column": "Description",
       "required": true,
       "normalize": "token",
-      "max_length": 32,
+      "max_length": 20,
       "warn_on_truncate": true
     },
     "account_no": {

@@ -36,11 +36,11 @@ A [Singer](https://www.singer.io/) / [hotglue](https://hotglue.xyz) target that 
 1. Reads every entity file `{input_path}/JournalEntries-<entityId>.csv`, or a single `JournalEntries.csv` when there are none (see [Input CSV](#input-csv)). All files are validated before anything is posted.
 2. Loads field mappings from bundled `mapping_config.json` (or `mapping_config_path` if set).
 3. Transforms each CSV row into a `bc_gj_lines` payload.
-4. Groups lines by journal (`Journal Entry Id`) so one journal stays in a single HTTP call, unless it has more than 100 lines.
-5. Numbers each line so its `ext_document_no` is unique: the journal's first 32 characters plus a 3-digit line counter (`001`-`999`), 35 characters at most.
+4. Groups lines by `Description` so the lines of one journal stay in a single HTTP call, unless there are more than 100 of them.
+5. Numbers each line so its `ext_document_no` is unique: `<Description>_<n>_<run epoch>`, 35 characters at most.
 6. POSTs chunks of up to 100 lines to the Business Central `$batch` API.
 
-Rows that share the same `Journal Entry Id` form one logical journal entry. Business Central has a unique index on External Document No., so each line gets its own number, for example `CB A/R GBP 202610 2026-12-08T08:001`, `...:002`. All lines of a journal share the same 32-character prefix.
+Business Central has a unique index on External Document No., so each line gets its own key built from the CSV `Description`, a counter, and the run's start time in Unix seconds, for example `202511 A/R_1_1765180000`, `202511 A/R_2_1765180000`. The counter runs per Description across all input files, starting at 1. The timestamp is taken once per run, so **rerunning the same file creates new keys and posts every line again**; Business Central will not reject it as a duplicate.
 
 ## Requirements
 
@@ -89,7 +89,8 @@ Required columns are derived from mappings with `"required": true`. With the bun
 | Column | Required | Notes |
 | --- | --- | --- |
 | `Transaction Date` | yes | Sent as both `posting_date` and `document_date` |
-| `Journal Entry Id` | yes | Grouping key; truncated to 32 characters with a warning, then a 3-digit line counter is appended |
+| `Description` | yes | Grouping key and `ext_document_no` base; truncated to 20 characters with a warning, then `_<n>_<run epoch>` is appended |
+| `Journal Entry Id` | yes | Sent as the line `description` |
 | `Account Number` | yes | Used for both `account_no` and `bal_account_no` |
 | `Posting Type` | yes | `Debit` or `Credit` (case-insensitive) |
 | `Amount` | yes | Magnitude; sign comes from `Posting Type` |
@@ -108,7 +109,7 @@ Mapping **data** lives in `src/target_businesscentral/mapping_config.json`. Mapp
 | --- | --- | --- |
 | `posting_date` | column | `Transaction Date` |
 | `document_date` | column | `Transaction Date` |
-| `ext_document_no` | column | `Journal Entry Id`; strip trailing `.0`; max 32 chars (warn on truncate); `number_journal_lines()` then appends a 3-digit line counter |
+| `ext_document_no` | column | `Description`; strip trailing `.0`; max 20 chars (warn on truncate); `number_journal_lines()` then appends `_<n>_<run epoch>` |
 | `account_no` | column | `Account Number`; strip trailing `.0` |
 | `bal_account_no` | column | same `Account Number` |
 | `description` | column | `Journal Entry Id`, full and untruncated; strip trailing `.0`; max 100 chars (warn on truncate) |
@@ -168,7 +169,7 @@ Body (up to 100 items):
       "body": {
         "posting_date": "...",
         "document_date": "...",
-        "ext_document_no": "...",
+        "ext_document_no": "202610 A/R_1_1765180000",
         "account_no": "...",
         "bal_account_no": "...",
         "description": "CB A/R GBP 202610 2026-12-08T08:35:10.280Z 1",
@@ -209,7 +210,7 @@ flowchart TD
   csv[JournalEntries CSV files] --> discover[discover_input_files]
   discover --> load[load_csv per file]
   load --> transform[transform_to_bc_lines]
-  transform --> chunk[chunk by journal]
+  transform --> chunk[chunk by Description]
   chunk --> number[number_journal_lines]
   number --> batch[post_batch up to 100]
   auth --> batch
@@ -220,8 +221,8 @@ flowchart TD
 2. `get_client()` authenticates immediately.
 3. `upload()` loads mapping, then `discover_input_files()` finds the entity files (or the fallback file).
 4. For each file, `load_csv()` validates columns and `transform_to_bc_lines()` applies handlers from `mapping_config.json`. All files are processed before anything is posted.
-5. `chunk_journal_lines()` packs by journal without splitting it, max 100 lines per chunk. A single journal larger than 100 lines is split across consecutive batches (with a warning); its leftover lines can share the next batch with later journals.
-6. `number_journal_lines()` appends a 3-digit counter per 32-character base, in posting order, so every `ext_document_no` is unique. More than 999 lines for one base raises `TransformError`. Numbering is deterministic, so rerunning the same file produces the same keys and Business Central rejects them as duplicates.
+5. `chunk_journal_lines()` packs by Description without splitting it, max 100 lines per chunk. A single Description with more than 100 lines is split across consecutive batches (with a warning); its leftover lines can share the next batch with later ones.
+6. `number_journal_lines()` sets `ext_document_no` to `<Description>_<n>_<run epoch>`, counting per 20-character Description base in posting order, so every key is unique. More than 999 lines for one base raises `TransformError`. The epoch is taken once per run, so rerunning the same file posts it again.
 7. Each chunk is `post_batch()`. Remaining chunks still run after an HTTP failure; any failures then raise `EntryPostError`, listing failed lines per journal.
 8. The HTTP session is closed in `finally`.
 
