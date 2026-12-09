@@ -7,7 +7,7 @@ REQUIRED_CONFIG_KEYS: List[str] = [
     "client_secret",    # Azure AD app client secret
     "environment",      # BC environment, e.g. Sandbox_UK
     "company_id",       # BC company GUID
-    "input_path",       # directory containing JournalEntries.csv
+    "input_path",       # directory containing JournalEntries*.csv files
 ]
 
 # ── Auth (Microsoft OAuth2) ─────────────────────────────────────────────────────
@@ -40,7 +40,11 @@ RETRY_BACKOFF_BASE = 2  # seconds, doubles each attempt
 BATCH_SUCCESS_STATUSES = (200, 201, 204)
 
 # ── Input CSV ───────────────────────────────────────────────────────────────────
-INPUT_FILENAME = "JournalEntries.csv"
+# Entity files are JournalEntries-<entityId>.csv; the "default" entity file is
+# only used as a fallback, and fallbacks are tried in this order
+INPUT_FILE_PREFIX = "JournalEntries-"
+DEFAULT_ENTITY_ID = "default"
+FALLBACK_INPUT_FILENAMES = ("JournalEntries.csv", "JournalEntries-default.csv")
 
 # ── BC API payload field names ──────────────────────────────────────────────────
 BC_POSTING_DATE = "posting_date"

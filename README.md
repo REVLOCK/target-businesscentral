@@ -1,6 +1,6 @@
 # target-businesscentral
 
-A [Singer](https://www.singer.io/) / [hotglue](https://hotglue.xyz) target that reads `JournalEntries.csv`, maps each row to a Business Central general journal line, and POSTs them to the Chargebee `$batch` API.
+A [Singer](https://www.singer.io/) / [hotglue](https://hotglue.xyz) target that reads `JournalEntries.csv` (or one `JournalEntries-<entityId>.csv` per entity), maps each row to a Business Central general journal line, and POSTs them to the Chargebee `$batch` API.
 
 ## Quick Start
 
@@ -33,7 +33,7 @@ A [Singer](https://www.singer.io/) / [hotglue](https://hotglue.xyz) target that 
 
 ## What it does
 
-1. Reads `{input_path}/JournalEntries.csv`.
+1. Reads every entity file `{input_path}/JournalEntries-<entityId>.csv`, or a single `JournalEntries.csv` when there are none (see [Input CSV](#input-csv)). All files are validated before anything is posted.
 2. Loads field mappings from bundled `mapping_config.json` (or `mapping_config_path` if set).
 3. Transforms each CSV row into a `bc_gj_lines` payload.
 4. Groups lines by journal (`Journal Entry Id`) so one journal stays in a single HTTP call, unless it has more than 100 lines.
@@ -59,7 +59,7 @@ Create a JSON config file (see `sample_config.json`).
 | `client_secret` | Azure AD app client secret | secret |
 | `environment` | Business Central environment name | `Sandbox_UK` |
 | `company_id` | Business Central company GUID | GUID |
-| `input_path` | Directory containing `JournalEntries.csv` | `/path/to/data` |
+| `input_path` | Directory containing the `JournalEntries*.csv` files | `/path/to/data` |
 
 ### Optional keys
 
@@ -70,11 +70,19 @@ Create a JSON config file (see `sample_config.json`).
 
 ## Input CSV
 
-The target always reads:
+Input files are discovered the same way as in `target-sap`, which supports multi-entity sites:
+
+1. Every `{input_path}/JournalEntries-<entityId>.csv`, in name order. `JournalEntries-default.csv` is skipped when entity files exist.
+2. If there are no entity files, `{input_path}/JournalEntries.csv`.
+3. If that doesn't exist either, `{input_path}/JournalEntries-default.csv`.
 
 ```
-{input_path}/JournalEntries.csv
+JournalEntries-teya-cz.csv   ->  read (entity teya-cz)
+JournalEntries-teya-sk.csv   ->  read (entity teya-sk)
+JournalEntries-default.csv   ->  skipped
 ```
+
+Every file is loaded, validated and transformed before anything is posted, so a bad file stops the run without partially posting the others. Lines from all files are then batched and numbered together and posted to the same `company_id`, so `ext_document_no` stays unique across entities. The entity ID is only used in logs.
 
 Required columns are derived from mappings with `"required": true`. With the bundled config those are:
 
@@ -198,7 +206,8 @@ flowchart TD
   main --> auth[OAuth token]
   main --> upload[upload]
   json[mapping_config.json] --> transform
-  csv[JournalEntries.csv] --> load[load_csv]
+  csv[JournalEntries CSV files] --> discover[discover_input_files]
+  discover --> load[load_csv per file]
   load --> transform[transform_to_bc_lines]
   transform --> chunk[chunk by journal]
   chunk --> number[number_journal_lines]
@@ -209,8 +218,8 @@ flowchart TD
 
 1. `main()` parses `--config` (`singer.utils.parse_args`).
 2. `get_client()` authenticates immediately.
-3. `upload()` loads mapping, then `load_csv()`.
-4. `transform_to_bc_lines()` applies handlers from `mapping_config.json`.
+3. `upload()` loads mapping, then `discover_input_files()` finds the entity files (or the fallback file).
+4. For each file, `load_csv()` validates columns and `transform_to_bc_lines()` applies handlers from `mapping_config.json`. All files are processed before anything is posted.
 5. `chunk_journal_lines()` packs by journal without splitting it, max 100 lines per chunk. A single journal larger than 100 lines is split across consecutive batches (with a warning); its leftover lines can share the next batch with later journals.
 6. `number_journal_lines()` appends a 3-digit counter per 32-character base, in posting order, so every `ext_document_no` is unique. More than 999 lines for one base raises `TransformError`. Numbering is deterministic, so rerunning the same file produces the same keys and Business Central rejects them as duplicates.
 7. Each chunk is `post_batch()`. Remaining chunks still run after an HTTP failure; any failures then raise `EntryPostError`, listing failed lines per journal.
@@ -220,7 +229,7 @@ flowchart TD
 
 | Path | Role |
 | --- | --- |
-| `src/target_businesscentral/__init__.py` | `main`, `load_csv`, `chunk_journal_lines`, `upload` |
+| `src/target_businesscentral/__init__.py` | `main`, `discover_input_files`, `load_csv`, `chunk_journal_lines`, `number_journal_lines`, `upload` |
 | `src/target_businesscentral/mapping.py` | Mapping engine (`column`, `static`, `signed_amount`) |
 | `src/target_businesscentral/mapping_config.json` | CSV → BC field mappings |
 | `src/target_businesscentral/client.py` | OAuth2 + `$batch` |

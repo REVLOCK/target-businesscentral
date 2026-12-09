@@ -1,9 +1,10 @@
 """
 target-businesscentral
 =============
-Reads JournalEntries.csv, transforms each row into a Business Central
-general journal line payload using mapping_config.json, and POSTs them
-to the BC Chargebee $batch API.
+Reads the journal entry CSVs in input_path (one JournalEntries-<entityId>.csv
+per entity, or a single JournalEntries.csv), transforms each row into a
+Business Central general journal line payload using mapping_config.json, and
+POSTs them to the BC Chargebee $batch API.
 
 Two-step flow:
   1. Authenticate → Microsoft OAuth2 client_credentials → Bearer token
@@ -19,8 +20,10 @@ Execution flow
 --------------
 1. Parse --config config.json        (singer.utils.parse_args)
 2. BusinessCentralClient.__init__()  → _authenticate() → Bearer token
-3. load_csv()                        → validate columns from mapping
-4. transform_to_bc_lines()           → list of bc_gj_lines payloads
+3. discover_input_files()            → entity files, else fallback file
+4. For each file: load_csv()         → validate columns from mapping
+   and transform_to_bc_lines()       → bc_gj_lines payloads (all files
+                                       validated before anything is posted)
 5. chunk_journal_lines()             → groups that fit in BATCH_SIZE
 6. number_journal_lines()            → unique ext_document_no per line
 7. For each chunk: bc_client.post_batch()
@@ -29,11 +32,12 @@ Execution flow
 
 from __future__ import annotations
 
+import glob
 import json
 import math
 import os
 from collections import Counter
-from typing import Any, Dict, List, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 import pandas as pd
 import singer
@@ -42,10 +46,12 @@ from .client import get_client
 from .const import (
     BATCH_SIZE,
     BC_EXT_DOCUMENT_NO,
+    DEFAULT_ENTITY_ID,
     DEFAULT_TIMEOUT_SECONDS,
     EXT_DOCUMENT_NO_BASE_LENGTH,
     EXT_DOCUMENT_NO_COUNTER_DIGITS,
-    INPUT_FILENAME,
+    FALLBACK_INPUT_FILENAMES,
+    INPUT_FILE_PREFIX,
     REQUIRED_CONFIG_KEYS,
 )
 from .exceptions import BusinessCentralError, EntryPostError, TransformError
@@ -61,13 +67,53 @@ logger = singer.get_logger()
 
 # ── CSV loading ─────────────────────────────────────────────────────────────────
 
+def discover_input_files(input_path: str) -> List[Tuple[str, Optional[str]]]:
+    """
+    Find the journal entry CSVs to process, the same way target-sap does.
+
+    Returns ``(file_path, entity_id)`` for every ``JournalEntries-<entityId>.csv``
+    in sorted order, skipping the ``default`` entity. When there are none, falls
+    back to ``JournalEntries.csv`` and then ``JournalEntries-default.csv`` with
+    ``entity_id=None``. If neither exists, returns the ``JournalEntries.csv``
+    path anyway so ``load_csv`` reports it as missing.
+    """
+    logger.info("Scanning input directory: %s", input_path)
+    try:
+        logger.info("Files in directory: %s", sorted(os.listdir(input_path)))
+    except OSError as exc:
+        logger.warning("Cannot list input directory %s: %s", input_path, exc)
+
+    pattern = os.path.join(glob.escape(input_path), f"{INPUT_FILE_PREFIX}*.csv")
+    results: List[Tuple[str, Optional[str]]] = []
+    for filepath in sorted(glob.glob(pattern)):
+        basename = os.path.basename(filepath)
+        entity_id = basename[len(INPUT_FILE_PREFIX):-len(".csv")]
+        if entity_id == DEFAULT_ENTITY_ID:
+            logger.info("Skipping default file: %s", basename)
+            continue
+        logger.info("Discovered entity file: %s (entity=%s)", basename, entity_id)
+        results.append((filepath, entity_id))
+    if results:
+        return results
+
+    for filename in FALLBACK_INPUT_FILENAMES:
+        filepath = os.path.join(input_path, filename)
+        if os.path.exists(filepath):
+            logger.info("No entity-specific files found, falling back to %s", filename)
+            return [(filepath, None)]
+        logger.info("Fallback file %s not found", filename)
+
+    primary = os.path.join(input_path, FALLBACK_INPUT_FILENAMES[0])
+    logger.warning("No input files found, returning %s (may not exist)", primary)
+    return [(primary, None)]
+
+
 def load_csv(
-    input_path: str,
+    filepath: str,
     required_columns: Sequence[str],
     grouping_col: str = "Posting ID",
 ) -> pd.DataFrame:
-    """Read and validate JournalEntries.csv. Raises TransformError on errors."""
-    filepath = os.path.join(input_path, INPUT_FILENAME)
+    """Read and validate one journal entry CSV. Raises TransformError on errors."""
     logger.info("Reading input file: %s", filepath)
 
     try:
@@ -88,9 +134,10 @@ def load_csv(
 
     unique_groups = df[grouping_col].nunique() if grouping_col in df.columns else 0
     logger.info(
-        "Loaded %d rows, %d unique Posting Ids.",
+        "Loaded %d rows, %d unique Posting Ids from %s.",
         len(df),
         unique_groups,
+        os.path.basename(filepath),
     )
     return df
 
@@ -176,19 +223,23 @@ def upload(config: Dict, bc_client) -> None:
     """
     Main pipeline:
     1. Load mapping config (bundled JSON or mapping_config_path)
-    2. Load + validate CSV
-    3. Transform rows → bc_gj_lines payloads
-    4. Pack into $batch chunks, splitting only Posting IDs over BATCH_SIZE
-    5. Number lines so each ext_document_no is unique
+    2. Discover input files (entity files or fallback)
+    3. Load + validate + transform every file before posting anything
+    4. Pack all lines into $batch chunks, splitting only Posting IDs over BATCH_SIZE
+    5. Number lines so each ext_document_no is unique across all files
     6. Log per-batch and overall summary
     """
     field_maps = load_field_maps(config)
     required_columns = required_csv_columns(field_maps)
     group_col = grouping_column(field_maps) or "Posting ID"
 
-    df = load_csv(config["input_path"], required_columns, grouping_col=group_col)
-    logger.info("Transforming CSV rows to BC journal line payloads...")
-    lines = transform_to_bc_lines(df, field_maps)
+    input_files = discover_input_files(config["input_path"])
+    logger.info("Found %d input file(s) to process.", len(input_files))
+    lines: List[Dict[str, Any]] = []
+    for filepath, entity_id in input_files:
+        logger.info("Processing %s (entity=%s)", filepath, entity_id or "-")
+        df = load_csv(filepath, required_columns, grouping_col=group_col)
+        lines.extend(transform_to_bc_lines(df, field_maps))
 
     chunks = chunk_journal_lines(lines)
     number_journal_lines(chunks)
