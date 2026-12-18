@@ -1,0 +1,65 @@
+{
+  "field_mappings": {
+    "posting_date": {
+      "source": "column",
+      "column": "Transaction Date",
+      "required": true
+    },
+    "document_date": {
+      "source": "column",
+      "column": "Transaction Date",
+      "required": true
+    },
+    "ext_document_no": {
+      "source": "column",
+      "column": "Description",
+      "required": true,
+      "normalize": "token",
+      "max_length": 20,
+      "warn_on_truncate": true
+    },
+    "account_no": {
+      "source": "column",
+      "column": "Account Number",
+      "required": true,
+      "normalize": "account"
+    },
+    "bal_account_no": {
+      "source": "column",
+      "column": "Account Number",
+      "required": true,
+      "normalize": "account"
+    },
+    "description": {
+      "source": "column",
+      "column": "Journal Entry Id",
+      "required": true,
+      "normalize": "token",
+      "max_length": 100,
+      "warn_on_truncate": true
+    },
+    "amount": {
+      "source": "signed_amount",
+      "column": "Amount",
+      "sign_column": "Posting Type",
+      "negate_when": "DEBIT",
+      "round": 6,
+      "required": true
+    },
+    "currency_code": {
+      "source": "column",
+      "column": "Currency",
+      "required": true
+    },
+    "dim_country": {
+      "source": "column",
+      "column": "Customer Location",
+      "required": false,
+      "default": ""
+    },
+    "dim_project": {
+      "source": "static",
+      "value": ""
+    }
+  }
+}
