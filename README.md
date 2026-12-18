@@ -109,7 +109,7 @@ Mapping **data** lives in `src/target_businesscentral/mapping_config.json`. Mapp
 | --- | --- | --- |
 | `posting_date` | column | `Transaction Date` |
 | `document_date` | column | `Transaction Date` |
-| `ext_document_no` | column | `Description`; strip trailing `.0`; max 20 chars (warn on truncate); `number_journal_lines()` then appends `_<n>_<run epoch>` |
+| `ext_document_no` | column | `Description`; strip trailing `.0`; max 20 chars (warn on truncate); `number_journal_lines()` then appends `_<n>_<run epoch>`. Kept for grouping and failure logs; omitted from the `$batch` request body |
 | `account_no` | column | `Account Number`; strip trailing `.0` |
 | `bal_account_no` | column | same `Account Number` |
 | `description` | column | `Journal Entry Id`, full and untruncated; strip trailing `.0`; max 100 chars (warn on truncate) |
@@ -169,7 +169,6 @@ Body (up to 100 items):
       "body": {
         "posting_date": "...",
         "document_date": "...",
-        "ext_document_no": "202610 A/R_1_1765180000",
         "account_no": "...",
         "bal_account_no": "...",
         "description": "CB A/R GBP 202610 2026-12-08T08:35:10.280Z 1",

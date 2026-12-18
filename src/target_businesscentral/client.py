@@ -31,6 +31,7 @@ from .const import (
     BATCH_SUCCESS_STATUSES,
     BC_BATCH_ITEM_URL_TEMPLATE,
     BC_BATCH_URL_TEMPLATE,
+    BC_EXT_DOCUMENT_NO,
     BC_SCOPE,
     DEFAULT_TIMEOUT_SECONDS,
     GRANT_TYPE,
@@ -208,7 +209,7 @@ class BusinessCentralClient:
                     "Content-Type": "application/json",
                     "Accept": "application/json",
                 },
-                "body": payload,
+                "body": _request_body(payload),
             }
             for i, payload in enumerate(payloads)
         ]
@@ -378,6 +379,13 @@ class BusinessCentralClient:
                 })
 
         return succeeded, failed
+
+
+def _request_body(payload: Dict[str, Any]) -> Dict[str, Any]:
+    """Fields sent to bc_gj_lines. ext_document_no stays on the line for logs only."""
+    body = dict(payload)
+    body.pop(BC_EXT_DOCUMENT_NO, None)
+    return body
 
 
 def _payload_identity(payload: Dict[str, Any], fallback_id: str) -> Dict[str, Any]:

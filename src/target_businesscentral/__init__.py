@@ -12,8 +12,8 @@ Two-step flow:
 
 Rows sharing the same Description are batched together; a Description is
 only split across $batch calls when it has more lines than BATCH_SIZE. Each
-line's ext_document_no is <Description>_<n>_<run epoch>, because BC requires
-External Document No. to be unique per line.
+line's ext_document_no is <Description>_<n>_<run epoch>. That value is used
+for grouping and failure logs and is not sent on the $batch request.
 
 Execution flow
 --------------
